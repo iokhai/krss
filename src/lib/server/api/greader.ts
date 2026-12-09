@@ -25,7 +25,34 @@ import {
 	updateFeed
 } from '#lib/server/feeds/service';
 import { exportUserOpml, importUserOpml } from '#lib/server/import-export';
+import { logger } from '#lib/server/logger';
 import { getSystemSettings } from '#lib/server/settings/system';
+
+const GREADER_CORS_HEADERS: Record<string, string> = {
+	'access-control-allow-origin': '*',
+	'access-control-allow-headers': 'Authorization, Content-Type',
+	'access-control-allow-methods': 'GET, POST, OPTIONS',
+	'access-control-max-age': '600'
+};
+
+function gReaderText(
+	body: string,
+	status = 200,
+	extraHeaders: Record<string, string> = {}
+): Response {
+	return new Response(body, {
+		status,
+		headers: {
+			...GREADER_CORS_HEADERS,
+			'content-type': 'text/plain; charset=utf-8',
+			...extraHeaders
+		}
+	});
+}
+
+function gReaderUnauthorized(body = 'Unauthorized!'): Response {
+	return gReaderText(body, 401, { 'google-bad-token': 'true' });
+}
 
 function signGReaderAuth(username: string, apiPasswordHash: string): string {
 	const digest = createHmac('sha256', apiPasswordHash)
@@ -34,10 +61,16 @@ function signGReaderAuth(username: string, apiPasswordHash: string): string {
 	return `${username}/${digest}`;
 }
 
-function signWriteToken(user: UserRow, bucket: number): string {
+/**
+ * Deterministic 57-character action token matching FreshRSS's greader.php format.
+ * Stable for the lifetime of the user's API password so clients like Reeder that
+ * cache `/reader/api/0/token` are not forced into spurious re-sign-in loops.
+ */
+function signWriteToken(user: UserRow): string {
 	return createHmac('sha256', user.apiPasswordHash!)
-		.update(`krss-write:${user.id}:${bucket}`)
-		.digest('hex');
+		.update(`krss-write:${user.id}:${user.username.toLowerCase()}`)
+		.digest('hex')
+		.slice(0, 57);
 }
 
 function isValidWriteToken(user: UserRow, token: string): boolean {
@@ -45,24 +78,25 @@ function isValidWriteToken(user: UserRow, token: string): boolean {
 	if (token === '' || token === 'x') {
 		return true;
 	}
-	const currentBucket = Math.floor(Date.now() / 1_800_000);
-	for (const bucket of [currentBucket, currentBucket - 1]) {
-		const expected = signWriteToken(user, bucket);
-		const a = Buffer.from(token);
-		const b = Buffer.from(expected);
-		if (a.length === b.length && timingSafeEqual(a, b)) {
-			return true;
-		}
-	}
-	return false;
+	const expected = signWriteToken(user);
+	const a = Buffer.from(token);
+	const b = Buffer.from(expected);
+	return a.length === b.length && timingSafeEqual(a, b);
 }
 
 export async function verifyGReaderAuthHeader(authHeader: string | null): Promise<UserRow | null> {
 	if (!authHeader) return null;
-	const match = authHeader.match(/GoogleLogin\s+auth=([^\s,]+)/i);
+	const match = authHeader.match(/GoogleLogin\s+auth=([^\s,;]+)/i);
 	if (!match) return null;
 
-	const rawToken = match[1].trim();
+	let rawToken = match[1].trim().replace(/^["']|["']$/g, '');
+	if (rawToken.includes('%')) {
+		try {
+			rawToken = decodeURIComponent(rawToken);
+		} catch {
+			// keep raw token if malformed percent-encoding
+		}
+	}
 	const slashIdx = rawToken.indexOf('/');
 	if (slashIdx <= 0) return null;
 
@@ -132,6 +166,32 @@ function parseFormBody(rawBody: string, contentType: string): URLSearchParams {
 	return new URLSearchParams();
 }
 
+async function readRequestBodyParams(
+	request: Request
+): Promise<{ rawBody: string; formParams: URLSearchParams }> {
+	if (request.method !== 'POST') {
+		return { rawBody: '', formParams: new URLSearchParams() };
+	}
+	const contentType = request.headers.get('content-type') ?? '';
+	const ct = contentType.toLowerCase();
+	if (ct.includes('multipart/form-data')) {
+		const params = new URLSearchParams();
+		try {
+			const fd = await request.formData();
+			for (const [key, value] of fd.entries()) {
+				if (typeof value === 'string') {
+					params.append(key, value);
+				}
+			}
+		} catch {
+			// ignore malformed multipart body
+		}
+		return { rawBody: '', formParams: params };
+	}
+	const rawBody = await request.text().catch(() => '');
+	return { rawBody, formParams: parseFormBody(rawBody, contentType) };
+}
+
 function getAllParamValues(url: URL, formParams: URLSearchParams, name: string): string[] {
 	return [...url.searchParams.getAll(name), ...formParams.getAll(name)].filter(Boolean);
 }
@@ -186,75 +246,89 @@ export async function handleGReaderRequest(
 	url: URL,
 	subPath: string
 ): Promise<Response> {
+	if (request.method === 'OPTIONS') {
+		return new Response(null, { status: 204, headers: GREADER_CORS_HEADERS });
+	}
+
 	const cleanPath = subPath
 		.replace(/^(\/api)?(\/greader\.php)?/i, '')
 		.replace(/^\/+|\/+$/g, '');
 
 	// Root health probe: GET /api/greader.php -> "OK"
 	if (cleanPath === '' && url.search === '') {
-		return new Response('OK', {
-			status: 200,
-			headers: { 'content-type': 'text/plain; charset=utf-8' }
-		});
+		return gReaderText('OK', 200);
 	}
 
 	const sys = await getSystemSettings();
 	if (!sys.apiEnabled) {
-		return new Response('Service Unavailable', { status: 503 });
+		return gReaderText('Service Unavailable', 503);
 	}
 
 	// Compatibility probe: /api/greader.php/check/compatibility
 	if (cleanPath === 'check/compatibility') {
 		const authHeader = request.headers.get('authorization') ?? '';
 		if (!/GoogleLogin\s+auth=/i.test(authHeader)) {
-			return new Response(
-				'FAIL get HTTP Authorization header! Wrong Web server configuration.',
-				{ status: 200, headers: { 'content-type': 'text/plain; charset=utf-8' } }
-			);
+			return gReaderText('FAIL get HTTP Authorization header! Wrong Web server configuration.', 200);
 		}
-		return new Response('PASS', {
-			status: 200,
-			headers: { 'content-type': 'text/plain; charset=utf-8' }
-		});
+		return gReaderText('PASS', 200);
 	}
 
-	const rawBody = request.method === 'POST' ? await request.text().catch(() => '') : '';
 	const contentType = request.headers.get('content-type') ?? '';
-	const formParams = parseFormBody(rawBody, contentType);
+	const { rawBody, formParams } = await readRequestBodyParams(request);
 
 	// 1. ClientLogin (no auth header yet)
 	if (cleanPath === 'accounts/ClientLogin') {
-		const email = getParam(url, formParams, 'Email');
-		const passwd = getParam(url, formParams, 'Passwd');
+		const email =
+			getParam(url, formParams, 'Email') || getParam(url, formParams, 'email');
+		const passwd =
+			getParam(url, formParams, 'Passwd') || getParam(url, formParams, 'passwd');
 		const verified = await verifyUserApiPassword(email, passwd);
 		if (!verified) {
-			return new Response('Error=BadAuthentication\n', {
-				status: 401,
-				headers: { 'content-type': 'text/plain; charset=utf-8' }
-			});
+			logger.warn(
+				{
+					method: request.method,
+					path: cleanPath,
+					contentType,
+					hasEmail: Boolean(email),
+					hasPasswd: Boolean(passwd),
+					email: email || undefined,
+					userAgent: request.headers.get('user-agent') ?? ''
+				},
+				'GReader ClientLogin failed'
+			);
+			return gReaderUnauthorized('Error=BadAuthentication\n');
 		}
 		const userRow = await findUserByUsername(verified.username);
 		if (!userRow || !userRow.apiPasswordHash) {
-			return new Response('Error=BadAuthentication\n', { status: 401 });
+			return gReaderUnauthorized('Error=BadAuthentication\n');
 		}
 		const auth = signGReaderAuth(userRow.username, userRow.apiPasswordHash);
-		return new Response(`SID=${auth}\nLSID=null\nAuth=${auth}\n`, {
-			headers: { 'content-type': 'text/plain; charset=utf-8' }
-		});
+		return gReaderText(`SID=${auth}\nLSID=null\nAuth=${auth}\n`, 200);
 	}
 
 	// Authenticate all other routes
-	const user = await verifyGReaderAuthHeader(request.headers.get('authorization'));
+	const authHeader = request.headers.get('authorization');
+	const user = await verifyGReaderAuthHeader(authHeader);
 	if (!user) {
-		return new Response('Unauthorized', { status: 401 });
+		logger.warn(
+			{
+				method: request.method,
+				path: cleanPath,
+				hasAuthHeader: Boolean(authHeader),
+				authScheme: authHeader ? authHeader.split(/\s+/)[0] : undefined,
+				userAgent: request.headers.get('user-agent') ?? ''
+			},
+			'GReader request unauthorized'
+		);
+		return gReaderUnauthorized();
 	}
 
 	const apiPath = cleanPath.replace(/^reader\/api\/0\//, '');
 	const origin = sys.baseUrl.replace(/\/+$/, '') || url.origin;
 
 	if (apiPath === 'token') {
-		const token = signWriteToken(user, Math.floor(Date.now() / 1_800_000));
-		return new Response(token, { headers: { 'content-type': 'text/plain; charset=utf-8' } });
+		const token = signWriteToken(user);
+		return gReaderText(`${token}\n`, 200);
 	}
 
 	if (apiPath === 'user-info') {
@@ -684,7 +758,16 @@ export async function handleGReaderRequest(
 	) {
 		const writeToken = getParam(url, formParams, 'T').trim();
 		if (!isValidWriteToken(user, writeToken)) {
-			return new Response('Unauthorized', { status: 401 });
+			logger.warn(
+				{
+					method: request.method,
+					path: cleanPath,
+					userId: user.id,
+					tokenLength: writeToken.length
+				},
+				'GReader invalid write token'
+			);
+			return gReaderUnauthorized();
 		}
 	}
 
@@ -831,5 +914,9 @@ export async function handleGReaderRequest(
 		return new Response('OK');
 	}
 
-	return new Response('Not Found', { status: 404 });
+	logger.warn(
+		{ method: request.method, path: cleanPath, query: url.search },
+		'GReader unknown endpoint'
+	);
+	return gReaderText('Not Found', 404);
 }

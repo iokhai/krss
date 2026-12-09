@@ -6,3 +6,6 @@ export const GET: RequestHandler = ({ request, url, params }) =>
 
 export const POST: RequestHandler = ({ request, url, params }) =>
 	handleGReaderRequest(request, url, params.path);
+
+export const OPTIONS: RequestHandler = ({ request, url, params }) =>
+	handleGReaderRequest(request, url, params.path);
