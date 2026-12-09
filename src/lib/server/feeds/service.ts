@@ -86,11 +86,41 @@ export async function ensureDefaultShareTargets(userId: number): Promise<void> {
 
 export interface RefreshFeedResult {
 	feedId: number;
+	userId?: number;
 	feedName: string;
 	status: 'ok' | 'not_modified' | 'rate_limited' | 'error';
 	newEntries: number;
 	updatedEntries: number;
 	error?: string;
+}
+
+export interface ActiveRefreshStatus {
+	running: boolean;
+	total: number;
+	completed: number;
+	totalNewEntries: number;
+	currentFeedName: string;
+}
+
+export interface StartRefreshResult extends ActiveRefreshStatus {
+	started: boolean;
+	alreadyRunning: boolean;
+}
+
+const activeRefreshByUser = new Map<number, ActiveRefreshStatus>();
+
+export function getUserRefreshStatus(userId: number): ActiveRefreshStatus {
+	const current = activeRefreshByUser.get(userId);
+	if (!current) {
+		return {
+			running: false,
+			total: 0,
+			completed: 0,
+			totalNewEntries: 0,
+			currentFeedName: ''
+		};
+	}
+	return { ...current };
 }
 
 export async function archiveFeedEntries(feed: FeedRow, user: UserRow): Promise<number> {
@@ -164,7 +194,10 @@ export async function purgeUserArchive(userId: number): Promise<number> {
 	return totalDeleted;
 }
 
-export async function refreshFeed(feedId: number): Promise<RefreshFeedResult> {
+export async function refreshFeed(
+	feedId: number,
+	options: { emitEntriesChanged?: boolean } = {}
+): Promise<RefreshFeedResult> {
 	const [feed] = await db.select().from(feeds).where(eq(feeds.id, feedId)).limit(1);
 	if (!feed) {
 		return { feedId, feedName: '', status: 'error', newEntries: 0, updatedEntries: 0, error: 'Feed not found' };
@@ -172,7 +205,15 @@ export async function refreshFeed(feedId: number): Promise<RefreshFeedResult> {
 
 	const [user] = await db.select().from(users).where(eq(users.id, feed.userId)).limit(1);
 	if (!user || !user.enabled) {
-		return { feedId, feedName: feed.name, status: 'error', newEntries: 0, updatedEntries: 0, error: 'User disabled' };
+		return {
+			feedId,
+			userId: feed.userId,
+			feedName: feed.name,
+			status: 'error',
+			newEntries: 0,
+			updatedEntries: 0,
+			error: 'User disabled'
+		};
 	}
 
 	const sys = await getSystemSettings();
@@ -194,7 +235,14 @@ export async function refreshFeed(feedId: number): Promise<RefreshFeedResult> {
 			headers: { ...(feed.httpConfig.headers ?? {}) }
 		});
 		if (beforeFetch.skip) {
-			return { feedId: feed.id, feedName: feed.name, status: 'not_modified', newEntries: 0, updatedEntries: 0 };
+			return {
+				feedId: feed.id,
+				userId: feed.userId,
+				feedName: feed.name,
+				status: 'not_modified',
+				newEntries: 0,
+				updatedEntries: 0
+			};
 		}
 
 		const fetchRes = await fetchUrlSafely({
@@ -213,7 +261,14 @@ export async function refreshFeed(feedId: number): Promise<RefreshFeedResult> {
 				.update(feeds)
 				.set({ nextFetchAt: fetchRes.retryUntil })
 				.where(eq(feeds.id, feed.id));
-			return { feedId: feed.id, feedName: feed.name, status: 'rate_limited', newEntries: 0, updatedEntries: 0 };
+			return {
+				feedId: feed.id,
+				userId: feed.userId,
+				feedName: feed.name,
+				status: 'rate_limited',
+				newEntries: 0,
+				updatedEntries: 0
+			};
 		}
 
 		if (fetchRes.status === 'not_modified') {
@@ -230,7 +285,14 @@ export async function refreshFeed(feedId: number): Promise<RefreshFeedResult> {
 					lastError: null
 				})
 				.where(eq(feeds.id, feed.id));
-			return { feedId: feed.id, feedName: feed.name, status: 'not_modified', newEntries: 0, updatedEntries: 0 };
+			return {
+				feedId: feed.id,
+				userId: feed.userId,
+				feedName: feed.name,
+				status: 'not_modified',
+				newEntries: 0,
+				updatedEntries: 0
+			};
 		}
 
 		const parsedRaw = parseFeedDocument(
@@ -534,12 +596,9 @@ export async function refreshFeed(feedId: number): Promise<RefreshFeedResult> {
 
 		await archiveFeedEntries(feed, user);
 
-		publishUserEvent(feed.userId, {
-			type: 'refresh_progress',
-			feedId: feed.id,
-			feedName: feed.name,
-			newEntries: newCount
-		});
+		if (options.emitEntriesChanged !== false && newCount > 0) {
+			publishUserEvent(feed.userId, { type: 'entries_changed', newEntries: newCount });
+		}
 
 		void emitFeedRefreshCompletedHooks(feed.userId, feedInfo, {
 			status: 'ok',
@@ -549,6 +608,7 @@ export async function refreshFeed(feedId: number): Promise<RefreshFeedResult> {
 
 		return {
 			feedId: feed.id,
+			userId: feed.userId,
 			feedName: feed.name,
 			status: 'ok',
 			newEntries: newCount,
@@ -572,16 +632,9 @@ export async function refreshFeed(feedId: number): Promise<RefreshFeedResult> {
 
 		logger.warn({ feedId: feed.id, url: feed.url, err: message }, 'Feed refresh failed');
 
-		publishUserEvent(feed.userId, {
-			type: 'refresh_progress',
-			feedId: feed.id,
-			feedName: feed.name,
-			newEntries: 0,
-			error: message
-		});
-
 		return {
 			feedId: feed.id,
+			userId: feed.userId,
 			feedName: feed.name,
 			status: 'error',
 			newEntries: 0,
@@ -591,12 +644,10 @@ export async function refreshFeed(feedId: number): Promise<RefreshFeedResult> {
 	}
 }
 
-export async function refreshUserFeeds(
+async function resolveTargetFeedIds(
 	userId: number,
 	options: { categoryId?: number; feedId?: number } = {}
-): Promise<RefreshFeedResult[]> {
-	const sys = await getSystemSettings();
-
+): Promise<number[]> {
 	const conditions = [eq(feeds.userId, userId), eq(feeds.muted, false)];
 	if (options.feedId) conditions.push(eq(feeds.id, options.feedId));
 	if (options.categoryId) conditions.push(eq(feeds.categoryId, options.categoryId));
@@ -605,23 +656,129 @@ export async function refreshUserFeeds(
 		.select({ id: feeds.id })
 		.from(feeds)
 		.where(and(...conditions));
+	return targetFeeds.map((f) => f.id);
+}
+
+async function runUserFeedRefreshBatch(
+	userId: number,
+	targetFeedIds: number[],
+	options: { feedId?: number } = {}
+): Promise<RefreshFeedResult[]> {
+	const total = targetFeedIds.length;
+	const state: ActiveRefreshStatus = {
+		running: true,
+		total,
+		completed: 0,
+		totalNewEntries: 0,
+		currentFeedName: ''
+	};
+	activeRefreshByUser.set(userId, state);
 
 	publishUserEvent(userId, {
 		type: 'refresh_start',
 		feedId: options.feedId,
-		total: targetFeeds.length
+		total
 	});
 
-	const limit = pLimit(Math.max(1, sys.limits.parallelRefresh));
-	const results = await Promise.all(targetFeeds.map((f) => limit(() => refreshFeed(f.id))));
+	try {
+		const sys = await getSystemSettings();
+		const limit = pLimit(Math.max(1, sys.limits.parallelRefresh));
 
-	const totalNewEntries = results.reduce((sum, r) => sum + r.newEntries, 0);
-	publishUserEvent(userId, { type: 'refresh_done', totalNewEntries });
-	if (totalNewEntries > 0) {
-		publishUserEvent(userId, { type: 'entries_changed' });
+		const results = await Promise.all(
+			targetFeedIds.map((feedId) =>
+				limit(async () => {
+					const res = await refreshFeed(feedId, { emitEntriesChanged: false });
+					state.completed += 1;
+					state.totalNewEntries += res.newEntries;
+					state.currentFeedName = res.feedName;
+					publishUserEvent(userId, {
+						type: 'refresh_progress',
+						feedId: res.feedId,
+						feedName: res.feedName,
+						newEntries: res.newEntries,
+						completed: state.completed,
+						total,
+						error: res.error
+					});
+					return res;
+				})
+			)
+		);
+
+		return results;
+	} finally {
+		const totalNewEntries = state.totalNewEntries;
+		activeRefreshByUser.delete(userId);
+		publishUserEvent(userId, { type: 'refresh_done', totalNewEntries });
+		if (totalNewEntries > 0) {
+			publishUserEvent(userId, { type: 'entries_changed', newEntries: totalNewEntries });
+		}
+	}
+}
+
+export async function refreshUserFeeds(
+	userId: number,
+	options: { categoryId?: number; feedId?: number } = {}
+): Promise<RefreshFeedResult[]> {
+	const targetFeedIds = await resolveTargetFeedIds(userId, options);
+	return runUserFeedRefreshBatch(userId, targetFeedIds, { feedId: options.feedId });
+}
+
+export async function startUserFeedRefresh(
+	userId: number,
+	options: { categoryId?: number; feedId?: number } = {}
+): Promise<StartRefreshResult> {
+	const existing = activeRefreshByUser.get(userId);
+	if (existing?.running) {
+		return {
+			...existing,
+			started: false,
+			alreadyRunning: true
+		};
 	}
 
-	return results;
+	const targetFeedIds = await resolveTargetFeedIds(userId, options);
+	if (targetFeedIds.length === 0) {
+		return {
+			running: false,
+			total: 0,
+			completed: 0,
+			totalNewEntries: 0,
+			currentFeedName: '',
+			started: false,
+			alreadyRunning: false
+		};
+	}
+
+	// Re-check after async query to avoid racing concurrent triggers
+	const raced = activeRefreshByUser.get(userId);
+	if (raced?.running) {
+		return {
+			...raced,
+			started: false,
+			alreadyRunning: true
+		};
+	}
+
+	// Mark active immediately before detaching background work
+	const initial: ActiveRefreshStatus = {
+		running: true,
+		total: targetFeedIds.length,
+		completed: 0,
+		totalNewEntries: 0,
+		currentFeedName: ''
+	};
+	activeRefreshByUser.set(userId, initial);
+
+	void runUserFeedRefreshBatch(userId, targetFeedIds, { feedId: options.feedId }).catch((err) => {
+		logger.error({ userId, err }, 'Background feed refresh batch failed');
+	});
+
+	return {
+		...initial,
+		started: true,
+		alreadyRunning: false
+	};
 }
 
 export interface SubscribeFeedInput {

@@ -16,6 +16,42 @@
 	let searchQuery = $state('');
 	let refreshingId = $state<number | null>(null);
 	let refreshingAll = $state(false);
+	let refreshProgress = $state<{ completed: number; total: number } | null>(null);
+
+	$effect(() => {
+		const es = new EventSource('/api/events');
+		es.onmessage = (ev) => {
+			try {
+				const msg = JSON.parse(ev.data);
+				if (msg.type === 'connected') {
+					const status = msg.refresh;
+					if (status?.running) {
+						refreshingAll = true;
+						refreshProgress = { completed: status.completed ?? 0, total: status.total ?? 0 };
+					} else if (refreshingAll) {
+						refreshingAll = false;
+						refreshProgress = null;
+						void invalidateAll();
+					}
+				} else if (msg.type === 'refresh_start') {
+					refreshingAll = true;
+					refreshProgress = { completed: 0, total: msg.total ?? 0 };
+				} else if (msg.type === 'refresh_progress') {
+					refreshingAll = true;
+					if (typeof msg.total === 'number' && msg.total > 0) {
+						refreshProgress = { completed: msg.completed ?? 0, total: msg.total };
+					}
+				} else if (msg.type === 'refresh_done') {
+					refreshingAll = false;
+					refreshProgress = null;
+					void invalidateAll();
+				}
+			} catch {
+				// ignore malformed event
+			}
+		};
+		return () => es.close();
+	});
 
 	const categoryParam = $derived(page.url.searchParams.get('category'));
 	const statusParam = $derived(page.url.searchParams.get('status'));
@@ -63,17 +99,30 @@
 	}
 
 	async function refreshAll() {
+		if (refreshingAll) return;
 		refreshingAll = true;
 		try {
 			const payload = activeCategoryId !== null ? { categoryId: activeCategoryId } : {};
-			await fetch('/api/v1/feeds/refresh', {
+			const res = await fetch('/api/v1/feeds/refresh', {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
 				body: JSON.stringify(payload)
 			});
-			await invalidateAll();
-		} finally {
+			if (!res.ok) {
+				refreshingAll = false;
+				refreshProgress = null;
+				return;
+			}
+			const result = await res.json().catch(() => null);
+			if (!result?.running) {
+				refreshingAll = false;
+				refreshProgress = null;
+				return;
+			}
+			refreshProgress = { completed: result.completed ?? 0, total: result.total ?? 0 };
+		} catch {
 			refreshingAll = false;
+			refreshProgress = null;
 		}
 	}
 </script>
@@ -110,7 +159,13 @@
 				onclick={refreshAll}
 			>
 				<RefreshCw class="size-3.5 {refreshingAll ? 'motion-safe:animate-spin' : ''}" />
-				<span class="hidden sm:inline">{t.subscriptions.refreshAll}</span>
+				<span class="hidden sm:inline">
+					{#if refreshingAll && refreshProgress && refreshProgress.total > 0}
+						{refreshProgress.completed}/{refreshProgress.total}
+					{:else}
+						{t.subscriptions.refreshAll}
+					{/if}
+				</span>
 			</Button>
 		</div>
 	</div>

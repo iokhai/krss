@@ -170,16 +170,40 @@
 					: 'max-w-2xl'
 	);
 
+	function formatRefreshProgress(completed: number | undefined, total: number | undefined, feedName: string): string {
+		if (total && total > 1) {
+			const count = `${completed ?? 0}/${total}`;
+			return feedName ? `${count} · ${feedName}` : count;
+		}
+		return feedName;
+	}
+
 	// Live SSE updates
 	$effect(() => {
 		const es = new EventSource('/api/events');
 		es.onmessage = (ev) => {
 			try {
 				const msg = JSON.parse(ev.data);
-				if (msg.type === 'refresh_start') {
+				if (msg.type === 'connected') {
+					const status = msg.refresh;
+					if (status?.running) {
+						refreshing = true;
+						refreshStatus = formatRefreshProgress(
+							status.completed,
+							status.total,
+							status.currentFeedName ?? ''
+						);
+					} else if (refreshing) {
+						refreshing = false;
+						refreshStatus = '';
+						void reloadSidebar();
+					}
+				} else if (msg.type === 'refresh_start') {
 					refreshing = true;
+					refreshStatus = formatRefreshProgress(0, msg.total, '');
 				} else if (msg.type === 'refresh_progress') {
-					refreshStatus = msg.feedName;
+					refreshing = true;
+					refreshStatus = formatRefreshProgress(msg.completed, msg.total, msg.feedName ?? '');
 				} else if (msg.type === 'refresh_done') {
 					refreshing = false;
 					refreshStatus = '';
@@ -189,6 +213,9 @@
 					}
 				} else if (msg.type === 'entries_changed') {
 					void reloadSidebar();
+					if (msg.newEntries > 0 && entries.length === 0) {
+						void loadEntries(false);
+					}
 				}
 			} catch {
 				// ignore malformed event
@@ -550,13 +577,28 @@
 			if (scope.startsWith('f:')) payload.feedId = Number(scope.slice(2));
 			else if (scope.startsWith('c:')) payload.categoryId = Number(scope.slice(2));
 
-			await fetch('/api/v1/feeds/refresh', {
+			const res = await fetch('/api/v1/feeds/refresh', {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
 				body: JSON.stringify(payload)
 			});
-			await Promise.all([reloadSidebar(), loadEntries(false)]);
-		} finally {
+			if (!res.ok) {
+				refreshing = false;
+				refreshStatus = '';
+				return;
+			}
+			const result = await res.json().catch(() => null);
+			if (!result?.running) {
+				refreshing = false;
+				refreshStatus = '';
+				return;
+			}
+			refreshStatus = formatRefreshProgress(
+				result.completed,
+				result.total,
+				result.currentFeedName ?? ''
+			);
+		} catch {
 			refreshing = false;
 			refreshStatus = '';
 		}

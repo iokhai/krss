@@ -1,5 +1,6 @@
 import type { RequestHandler } from './$types';
 import { subscribeUserEvents } from '#lib/server/events/bus';
+import { getUserRefreshStatus } from '#lib/server/feeds/service';
 
 export const GET: RequestHandler = async ({ locals }) => {
 	if (!locals.user) {
@@ -21,7 +22,7 @@ export const GET: RequestHandler = async ({ locals }) => {
 				}
 			};
 
-			send({ type: 'connected' });
+			send({ type: 'connected', refresh: getUserRefreshStatus(userId) });
 
 			unsubscribe = subscribeUserEvents(userId, (event) => {
 				send(event);
