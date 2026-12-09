@@ -63,25 +63,12 @@ function signGReaderAuth(username: string, apiPasswordHash: string): string {
 
 /**
  * Deterministic 57-character action token matching FreshRSS's greader.php format.
- * Stable for the lifetime of the user's API password so clients like Reeder that
- * cache `/reader/api/0/token` are not forced into spurious re-sign-in loops.
  */
 function signWriteToken(user: UserRow): string {
 	return createHmac('sha256', user.apiPasswordHash!)
 		.update(`krss-write:${user.id}:${user.username.toLowerCase()}`)
 		.digest('hex')
 		.slice(0, 57);
-}
-
-function isValidWriteToken(user: UserRow, token: string): boolean {
-	// Compatibility with FeedMe (empty token) and Reeder ('x'), matching FreshRSS greader.php
-	if (token === '' || token === 'x') {
-		return true;
-	}
-	const expected = signWriteToken(user);
-	const a = Buffer.from(token);
-	const b = Buffer.from(expected);
-	return a.length === b.length && timingSafeEqual(a, b);
 }
 
 export async function verifyGReaderAuthHeader(authHeader: string | null): Promise<UserRow | null> {
@@ -749,27 +736,11 @@ export async function handleGReaderRequest(
 		});
 	}
 
-	// Write endpoints validate action token `T`
-	if (
-		apiPath === 'edit-tag' ||
-		apiPath === 'rename-tag' ||
-		apiPath === 'disable-tag' ||
-		apiPath === 'mark-all-as-read'
-	) {
-		const writeToken = getParam(url, formParams, 'T').trim();
-		if (!isValidWriteToken(user, writeToken)) {
-			logger.warn(
-				{
-					method: request.method,
-					path: cleanPath,
-					userId: user.id,
-					tokenLength: writeToken.length
-				},
-				'GReader invalid write token'
-			);
-			return gReaderUnauthorized();
-		}
-	}
+	// Note: All write endpoints here are already authenticated via the non-cookie
+	// `Authorization: GoogleLogin auth=...` header (verified above). Like Miniflux
+	// and FreshRSS (which already allow empty/'x' tokens), we do not reject stale
+	// client-cached `T` action tokens with 401 so clients like Reeder can flush
+	// queued read/star mutations without triggering re-authorization loops.
 
 	if (apiPath === 'edit-tag') {
 		const ids = getAllParamValues(url, formParams, 'i')
