@@ -1,0 +1,9 @@
+{
+	"id": "readability",
+	"name": "Readability Full-Text",
+	"version": "1.0.0",
+	"description": "Extract full article content using Mozilla Readability on demand or during feed refresh.",
+	"author": "krss",
+	"scope": "user",
+	"entry": "./index.mjs"
+}

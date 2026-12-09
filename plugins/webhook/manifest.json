@@ -1,0 +1,9 @@
+{
+	"id": "webhook",
+	"name": "Webhook",
+	"version": "1.0.0",
+	"description": "Send JSON webhooks on new articles, favorites, or manually from the reader toolbar.",
+	"author": "krss",
+	"scope": "user",
+	"entry": "./index.mjs"
+}
