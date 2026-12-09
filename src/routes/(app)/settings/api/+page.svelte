@@ -16,11 +16,15 @@
 	let copiedKey = $state<string | null>(null);
 
 	async function copyText(key: string, value: string) {
-		await navigator.clipboard.writeText(value);
-		copiedKey = key;
-		setTimeout(() => {
-			if (copiedKey === key) copiedKey = null;
-		}, 1500);
+		try {
+			await navigator.clipboard.writeText(value);
+			copiedKey = key;
+			setTimeout(() => {
+				if (copiedKey === key) copiedKey = null;
+			}, 1500);
+		} catch {
+			// Ignore clipboard permission errors
+		}
 	}
 </script>
 
@@ -29,6 +33,9 @@
 </svelte:head>
 
 <div class="space-y-6">
+	<div role="status" aria-live="polite" class="sr-only">
+		{copiedKey ? t.common.copied : ''}
+	</div>
 	<div class="flex items-center justify-between gap-2">
 		<h1 class="text-lg font-semibold tracking-tight">{t.settings.apiSection}</h1>
 		<Badge variant={data.user.hasApiPassword ? 'secondary' : 'outline'}>

@@ -28,12 +28,16 @@ export interface PasskeySummary {
 	createdAt: string;
 }
 
-function getWebAuthnConfig(url: URL, rpName: string) {
+export function getWebAuthnConfig(url: URL, rpName: string) {
 	return {
 		rpID: url.hostname,
 		rpName: rpName || 'krss',
 		expectedOrigin: url.origin
 	};
+}
+
+export function encodePasskeyUserId(userId: number): string {
+	return Buffer.from(String(userId), 'utf8').toString('base64url');
 }
 
 async function storeChallenge(
@@ -254,7 +258,12 @@ export async function finishPasskeyAuthentication(
 
 	const record = rows[0];
 	if (!record || !record.user.enabled) {
-		throw new Error('Passkey not recognized');
+		const { rpID } = getWebAuthnConfig(url, 'krss');
+		const err = new Error('Passkey not recognized') as Error & {
+			unknownCredential?: { rpId: string; credentialId: string };
+		};
+		err.unknownCredential = { rpId: rpID, credentialId: response.id };
+		throw err;
 	}
 
 	const { rpID, expectedOrigin } = getWebAuthnConfig(url, 'krss');

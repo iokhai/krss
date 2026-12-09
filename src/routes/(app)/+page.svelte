@@ -99,7 +99,14 @@
 	type SidebarFeed = PageProps['data']['sidebar']['categories'][number]['feeds'][number];
 	let draggedFeed = $state<{ id: number; fromCategoryId: number | null } | null>(null);
 	let feedDropCategoryId = $state<number | null>(null);
-	let feedMenu = $state<{ feed: SidebarFeed; x: number; y: number } | null>(null);
+	let feedMenu = $state<{
+		feed: SidebarFeed;
+		x: number;
+		y: number;
+		triggerEl: HTMLElement | null;
+		fromKeyboard: boolean;
+	} | null>(null);
+	let feedMenuEl = $state<HTMLDivElement | null>(null);
 	let pendingDeleteFeed = $state<SidebarFeed | null>(null);
 
 	// Mobile single-pane state ('sidebar' | 'list' | 'article')
@@ -333,18 +340,69 @@
 		});
 	}
 
-	function openFeedMenuAt(feed: SidebarFeed, clientX: number, clientY: number) {
+	$effect(() => {
+		if (feedMenu?.fromKeyboard && feedMenuEl) {
+			const first = feedMenuEl.querySelector<HTMLElement>('[role="menuitem"]');
+			first?.focus({ preventScroll: true });
+		}
+	});
+
+	function closeFeedMenu(restoreFocus = false) {
+		const trigger = feedMenu?.triggerEl ?? null;
+		feedMenu = null;
+		if (restoreFocus && trigger) {
+			trigger.focus({ preventScroll: true });
+		}
+	}
+
+	function openFeedMenuAt(
+		feed: SidebarFeed,
+		clientX: number,
+		clientY: number,
+		triggerEl: HTMLElement | null,
+		fromKeyboard: boolean
+	) {
 		const menuW = 188;
 		const menuH = 248;
 		const x = Math.max(8, Math.min(clientX, window.innerWidth - menuW - 8));
 		const y = Math.max(8, Math.min(clientY, window.innerHeight - menuH - 8));
-		feedMenu = { feed, x, y };
+		feedMenu = { feed, x, y, triggerEl, fromKeyboard };
 	}
 
 	function openFeedButtonMenu(ev: MouseEvent, feed: SidebarFeed) {
 		ev.stopPropagation();
-		const rect = (ev.currentTarget as HTMLElement).getBoundingClientRect();
-		openFeedMenuAt(feed, rect.left, rect.bottom + 4);
+		const btn = ev.currentTarget as HTMLElement;
+		if (feedMenu?.feed.id === feed.id) {
+			closeFeedMenu(ev.detail === 0);
+			return;
+		}
+		const rect = btn.getBoundingClientRect();
+		openFeedMenuAt(feed, rect.left, rect.bottom + 4, btn, ev.detail === 0);
+	}
+
+	function handleFeedMenuKeydown(ev: KeyboardEvent) {
+		if (!feedMenuEl) return;
+		if (ev.key === 'Escape') {
+			ev.preventDefault();
+			ev.stopPropagation();
+			closeFeedMenu(true);
+			return;
+		}
+		if (ev.key === 'Tab') {
+			closeFeedMenu(false);
+			return;
+		}
+		if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(ev.key)) return;
+		const items = [...feedMenuEl.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+		if (items.length === 0) return;
+		const currentIdx = items.indexOf(document.activeElement as HTMLElement);
+		let nextIdx = 0;
+		if (ev.key === 'Home') nextIdx = 0;
+		else if (ev.key === 'End') nextIdx = items.length - 1;
+		else if (ev.key === 'ArrowDown') nextIdx = currentIdx < 0 ? 0 : (currentIdx + 1) % items.length;
+		else nextIdx = currentIdx <= 0 ? items.length - 1 : currentIdx - 1;
+		ev.preventDefault();
+		items[nextIdx].focus({ preventScroll: true });
 	}
 
 	async function refreshSingleFeed(feed: SidebarFeed) {
@@ -676,7 +734,8 @@
 	function handleKeydown(ev: KeyboardEvent) {
 		if (ev.isComposing || ev.keyCode === 229) return;
 		if (ev.key === 'Escape' && feedMenu) {
-			feedMenu = null;
+			ev.preventDefault();
+			closeFeedMenu(true);
 			return;
 		}
 		const target = ev.target as HTMLElement | null;
@@ -1080,26 +1139,30 @@
 														<span class="size-1.5 shrink-0 rounded-full bg-destructive"></span>
 													{/if}
 												</button>
-												<div class="flex shrink-0 items-center pr-1">
-													<button
-														type="button"
-														onclick={(e) => openFeedButtonMenu(e, feed)}
-														aria-label={t.subscriptions.manageFeed}
-														class="{menuOpenForFeed
-															? 'inline-flex'
-															: 'hidden group-hover:inline-flex focus-visible:inline-flex'} size-5 cursor-pointer items-center justify-center rounded-xs text-muted-foreground transition-colors hover:bg-background/70 hover:text-foreground"
-													>
-														<MoreHorizontal class="size-3.5" />
-													</button>
+												<div class="relative flex shrink-0 items-center pr-1">
 													{#if feedBadgeCount > 0}
 														<span
-															class="px-1 text-xs tabular-nums text-muted-foreground {menuOpenForFeed
-																? 'hidden'
-																: 'group-hover:hidden'}"
+															class="px-1 text-xs tabular-nums text-muted-foreground transition-opacity duration-150 {menuOpenForFeed
+																? 'opacity-0'
+																: 'group-hover:opacity-0 group-focus-within:opacity-0 [@media(hover:none)]:hidden'}"
 														>
 															{feedBadgeCount}
 														</span>
 													{/if}
+													<button
+														type="button"
+														aria-haspopup="menu"
+														aria-expanded={menuOpenForFeed}
+														onclick={(e) => openFeedButtonMenu(e, feed)}
+														aria-label="{t.subscriptions.manageFeed}: {feed.name}"
+														class="inline-flex size-5 cursor-pointer items-center justify-center rounded-xs text-muted-foreground transition-opacity duration-150 hover:bg-background/70 hover:text-foreground {feedBadgeCount > 0
+															? 'absolute right-1 [@media(hover:none)]:static'
+															: ''} {menuOpenForFeed
+															? 'opacity-100'
+															: 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100'}"
+													>
+														<MoreHorizontal class="size-3.5" aria-hidden="true" />
+													</button>
 												</div>
 											</div>
 										{/each}
@@ -1723,35 +1786,35 @@
 	</DialogContent>
 </Dialog>
 
-<!-- Sidebar Feed Context / Quick Action Menu -->
+<!-- Sidebar Feed Quick Action Menu -->
 {#if feedMenu}
 	{@const targetFeed = feedMenu.feed}
 	<div
+		bind:this={feedMenuEl}
 		role="menu"
+		aria-label={targetFeed.name}
 		tabindex="-1"
 		style="left: {feedMenu.x}px; top: {feedMenu.y}px"
 		onclick={(e) => e.stopPropagation()}
-		onkeydown={(e) => {
-			if (e.key === 'Escape') feedMenu = null;
-		}}
-		class="fixed z-50 w-46 rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-md"
+		onkeydown={handleFeedMenuKeydown}
+		class="fixed z-50 w-46 origin-top-left rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-md motion-safe:animate-in motion-safe:fade-in-0 motion-safe:zoom-in-95 duration-100"
 	>
 		<button
 			type="button"
 			role="menuitem"
 			onclick={() => refreshSingleFeed(targetFeed)}
-			class="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs hover:bg-accent hover:text-accent-foreground"
+			class="flex w-full cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground focus-visible:outline-none"
 		>
-			<RefreshCw class="size-3.5 text-muted-foreground" />
+			<RefreshCw class="size-3.5 text-muted-foreground" aria-hidden="true" />
 			<span>{t.common.refresh}</span>
 		</button>
 		<button
 			type="button"
 			role="menuitem"
 			onclick={() => markFeedAllRead(targetFeed)}
-			class="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs hover:bg-accent hover:text-accent-foreground"
+			class="flex w-full cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground focus-visible:outline-none"
 		>
-			<CheckCheck class="size-3.5 text-muted-foreground" />
+			<CheckCheck class="size-3.5 text-muted-foreground" aria-hidden="true" />
 			<span>{t.reader.markAllRead}</span>
 		</button>
 		<a
@@ -1759,46 +1822,46 @@
 			href={targetFeed.website || targetFeed.url}
 			target="_blank"
 			rel="noopener noreferrer"
-			onclick={() => (feedMenu = null)}
-			class="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs hover:bg-accent hover:text-accent-foreground"
+			onclick={() => closeFeedMenu(false)}
+			class="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground focus-visible:outline-none"
 		>
-			<ExternalLink class="size-3.5 text-muted-foreground" />
+			<ExternalLink class="size-3.5 text-muted-foreground" aria-hidden="true" />
 			<span>{t.reader.openWebsite}</span>
 		</a>
 		<a
 			role="menuitem"
 			href="/subscriptions/feeds/{targetFeed.id}"
-			onclick={() => (feedMenu = null)}
-			class="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs hover:bg-accent hover:text-accent-foreground"
+			onclick={() => closeFeedMenu(false)}
+			class="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground focus-visible:outline-none"
 		>
-			<SlidersHorizontal class="size-3.5 text-muted-foreground" />
+			<SlidersHorizontal class="size-3.5 text-muted-foreground" aria-hidden="true" />
 			<span>{t.subscriptions.manageFeed}</span>
 		</a>
 		<button
 			type="button"
 			role="menuitem"
 			onclick={() => toggleMuteFeed(targetFeed)}
-			class="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs hover:bg-accent hover:text-accent-foreground"
+			class="flex w-full cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground focus-visible:outline-none"
 		>
 			{#if targetFeed.muted}
-				<PlayCircle class="size-3.5 text-muted-foreground" />
+				<PlayCircle class="size-3.5 text-muted-foreground" aria-hidden="true" />
 				<span>{t.subscriptions.unmuteFeed}</span>
 			{:else}
-				<PauseCircle class="size-3.5 text-muted-foreground" />
+				<PauseCircle class="size-3.5 text-muted-foreground" aria-hidden="true" />
 				<span>{t.subscriptions.muteFeed}</span>
 			{/if}
 		</button>
-		<div class="my-1 h-px bg-border"></div>
+		<hr class="my-1 border-border" />
 		<button
 			type="button"
 			role="menuitem"
 			onclick={() => {
 				pendingDeleteFeed = targetFeed;
-				feedMenu = null;
+				closeFeedMenu(false);
 			}}
-			class="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs text-destructive hover:bg-destructive/10"
+			class="flex w-full cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs text-destructive hover:bg-destructive/10 focus-visible:bg-destructive/10 focus-visible:outline-none"
 		>
-			<Trash2 class="size-3.5" />
+			<Trash2 class="size-3.5" aria-hidden="true" />
 			<span>{t.subscriptions.deleteFeed}</span>
 		</button>
 	</div>

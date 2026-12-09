@@ -66,6 +66,19 @@
 			});
 			const verifyJson = await verifyRes.json().catch(() => ({}));
 			if (!verifyRes.ok) {
+				if (verifyJson.unknownCredential) {
+					const pkc = window.PublicKeyCredential as unknown as {
+						signalUnknownCredential?: (opts: {
+							rpId: string;
+							credentialId: string;
+						}) => Promise<void>;
+					};
+					if (pkc?.signalUnknownCredential) {
+						void pkc.signalUnknownCredential(verifyJson.unknownCredential).catch((e) => {
+							console.warn('SignalUnknownCredential warning:', e);
+						});
+					}
+				}
 				passkeyError = verifyJson.error ?? t.auth.passkeyFailed;
 				return;
 			}

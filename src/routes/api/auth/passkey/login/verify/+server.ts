@@ -22,8 +22,15 @@ export const POST: RequestHandler = async ({ locals, request, url, cookies }) =>
 		);
 		return json({ ok: true, username: result.username });
 	} catch (err) {
+		const unknownCredential =
+			err && typeof err === 'object' && 'unknownCredential' in err
+				? (err as { unknownCredential?: { rpId: string; credentialId: string } }).unknownCredential
+				: undefined;
 		return json(
-			{ error: err instanceof Error ? err.message : 'Passkey sign-in failed' },
+			{
+				error: err instanceof Error ? err.message : 'Passkey sign-in failed',
+				...(unknownCredential ? { unknownCredential } : {})
+			},
 			{ status: 401 }
 		);
 	}

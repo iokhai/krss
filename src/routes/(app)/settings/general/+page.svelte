@@ -118,7 +118,7 @@
 					bind:value={timezone}
 					onblur={() => commitTimezone()}
 					onkeydown={(e) => {
-						if (e.key === 'Enter') {
+						if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
 							e.currentTarget.blur();
 						}
 					}}

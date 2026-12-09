@@ -109,7 +109,7 @@
 				disabled={refreshingAll || filteredFeeds.length === 0}
 				onclick={refreshAll}
 			>
-				<RefreshCw class="size-3.5 {refreshingAll ? 'animate-spin' : ''}" />
+				<RefreshCw class="size-3.5 {refreshingAll ? 'motion-safe:animate-spin' : ''}" />
 				<span class="hidden sm:inline">{t.subscriptions.refreshAll}</span>
 			</Button>
 		</div>
@@ -173,7 +173,7 @@
 							onclick={() => refreshOne(feed.id)}
 							title={t.common.refresh}
 						>
-							<RefreshCw class="size-3.5 {refreshingId === feed.id ? 'animate-spin' : ''}" />
+							<RefreshCw class="size-3.5 {refreshingId === feed.id ? 'motion-safe:animate-spin' : ''}" />
 						</Button>
 						<a
 							href="/subscriptions/feeds/{feed.id}"

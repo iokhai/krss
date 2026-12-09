@@ -113,7 +113,7 @@
 					bind:value={keepMax}
 					onblur={commitKeepMax}
 					onkeydown={(e) => {
-						if (e.key === 'Enter') e.currentTarget.blur();
+						if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) e.currentTarget.blur();
 					}}
 				/>
 			{/if}

@@ -1,11 +1,22 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
-import { deleteUserPasskey, listUserPasskeys, renameUserPasskey } from '#lib/server/auth/passkeys';
+import {
+	deleteUserPasskey,
+	encodePasskeyUserId,
+	getWebAuthnConfig,
+	listUserPasskeys,
+	renameUserPasskey
+} from '#lib/server/auth/passkeys';
 
-export const GET: RequestHandler = async ({ locals }) => {
+export const GET: RequestHandler = async ({ locals, url }) => {
 	if (!locals.user) return json({ error: 'Unauthorized' }, { status: 401 });
 	const passkeys = await listUserPasskeys(locals.user.id);
-	return json({ passkeys });
+	const { rpID } = getWebAuthnConfig(url, locals.systemSettings.title);
+	return json({
+		rpId: rpID,
+		userId: encodePasskeyUserId(locals.user.id),
+		passkeys
+	});
 };
 
 export const PATCH: RequestHandler = async ({ locals, request }) => {

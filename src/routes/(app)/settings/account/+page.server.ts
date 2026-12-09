@@ -1,14 +1,23 @@
 import { fail } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
 import { getMessages } from '#lib/i18n';
-import { listUserPasskeys } from '#lib/server/auth/passkeys';
+import {
+	encodePasskeyUserId,
+	getWebAuthnConfig,
+	listUserPasskeys
+} from '#lib/server/auth/passkeys';
 import { verifyPassword } from '#lib/server/auth/password';
 import { findUserById, updateUserPassword, updateUserProfile } from '#lib/server/auth/users';
 import { passwordSchema } from '#lib/shared/config';
 
-export const load: PageServerLoad = async ({ locals }) => {
+export const load: PageServerLoad = async ({ locals, url }) => {
 	const passkeys = await listUserPasskeys(locals.user!.id);
-	return { passkeys };
+	const { rpID } = getWebAuthnConfig(url, locals.systemSettings.title);
+	return {
+		passkeys,
+		passkeyRpId: rpID,
+		passkeyUserId: encodePasskeyUserId(locals.user!.id)
+	};
 };
 
 export const actions: Actions = {

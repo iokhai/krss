@@ -231,7 +231,7 @@
 				disabled={refreshing}
 				onclick={refreshNow}
 			>
-				<RefreshCw class="size-3.5 {refreshing ? 'animate-spin' : ''}" />
+				<RefreshCw class="size-3.5 {refreshing ? 'motion-safe:animate-spin' : ''}" />
 				<span>{t.common.refresh}</span>
 			</Button>
 

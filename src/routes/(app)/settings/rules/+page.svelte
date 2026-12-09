@@ -54,11 +54,15 @@
 
 	async function copyQueryUrl(id: number, token: string) {
 		const url = `${data.origin}/api/query.php?user=${encodeURIComponent(data.user.username)}&t=${encodeURIComponent(token)}&f=rss`;
-		await navigator.clipboard.writeText(url);
-		copiedQueryId = id;
-		setTimeout(() => {
-			if (copiedQueryId === id) copiedQueryId = null;
-		}, 1500);
+		try {
+			await navigator.clipboard.writeText(url);
+			copiedQueryId = id;
+			setTimeout(() => {
+				if (copiedQueryId === id) copiedQueryId = null;
+			}, 1500);
+		} catch {
+			// Ignore clipboard permission errors
+		}
 	}
 </script>
 
@@ -67,6 +71,9 @@
 </svelte:head>
 
 <div class="space-y-6">
+	<div role="status" aria-live="polite" class="sr-only">
+		{copiedQueryId !== null ? t.common.copied : ''}
+	</div>
 	<h1 class="text-lg font-semibold tracking-tight">{t.settings.rules}</h1>
 
 	<SettingSection title={t.settings.addRule}>

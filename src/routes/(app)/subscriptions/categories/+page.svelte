@@ -20,9 +20,11 @@
 	let { data }: PageProps = $props();
 	const t = $derived(getMessages(data.locale));
 
-	let orderedCategories = $state<typeof data.categories>([]);
+	let localOrder = $state<typeof data.categories | null>(null);
+	const orderedCategories = $derived(localOrder ?? data.categories);
 	let draggedCatId = $state<number | null>(null);
 	let dropTargetCat = $state<{ id: number; placement: 'before' | 'after' } | null>(null);
+	let reorderAnnouncement = $state('');
 
 	let createDialogOpen = $state(false);
 	let newName = $state('');
@@ -36,7 +38,8 @@
 	let syncingId = $state<number | null>(null);
 
 	$effect(() => {
-		orderedCategories = data.categories;
+		void data.categories;
+		localOrder = null;
 	});
 
 	const feedCountByCategory = $derived.by(() => {
@@ -73,6 +76,33 @@
 		dropTargetCat = null;
 	}
 
+	async function persistOrder(reordered: typeof data.categories, movedName: string, newIndex: number) {
+		localOrder = reordered;
+		reorderAnnouncement = '';
+		setTimeout(() => {
+			reorderAnnouncement = `${movedName}: ${newIndex + 1} / ${reordered.length}`;
+		}, 100);
+
+		await fetch('/api/v1/categories', {
+			method: 'PATCH',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ order: reordered.map((c) => c.id) })
+		});
+		await invalidateAll();
+	}
+
+	async function moveCategoryByOffset(catId: number, delta: -1 | 1, handleEl?: HTMLElement | null) {
+		const idx = orderedCategories.findIndex((c) => c.id === catId);
+		const targetIdx = idx + delta;
+		if (idx < 0 || targetIdx < 0 || targetIdx >= orderedCategories.length) return;
+		const copy = [...orderedCategories];
+		const [item] = copy.splice(idx, 1);
+		copy.splice(targetIdx, 0, item);
+		const reordered = copy.map((c, i) => ({ ...c, position: i + 1 }));
+		await persistOrder(reordered, formatCategoryName(item.name, t), targetIdx);
+		handleEl?.focus({ preventScroll: true });
+	}
+
 	async function handleDrop(ev: DragEvent, targetCatId: number) {
 		ev.preventDefault();
 		const sourceId = draggedCatId;
@@ -96,14 +126,7 @@
 			...remaining.slice(insertAt)
 		].map((c, idx) => ({ ...c, position: idx + 1 }));
 
-		orderedCategories = reordered;
-
-		await fetch('/api/v1/categories', {
-			method: 'PATCH',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ order: reordered.map((c) => c.id) })
-		});
-		await invalidateAll();
+		await persistOrder(reordered, formatCategoryName(draggedItem.name, t), insertAt);
 	}
 
 	async function createCategory(e: SubmitEvent) {
@@ -182,7 +205,10 @@
 		</Button>
 	</div>
 
+	<div role="status" aria-live="polite" class="sr-only">{reorderAnnouncement}</div>
+
 	<SettingSection>
+		<div role="list" class="divide-y divide-border">
 		{#each orderedCategories as cat (cat.id)}
 			{@const count = feedCountByCategory.get(cat.id) ?? 0}
 			<div
@@ -192,7 +218,7 @@
 				ondragover={(e) => handleDragOver(e, cat.id)}
 				ondrop={(e) => handleDrop(e, cat.id)}
 				ondragend={handleDragEnd}
-				class="flex cursor-grab items-center justify-between gap-3 px-4 py-3 text-sm transition-opacity active:cursor-grabbing {draggedCatId ===
+				class="flex items-center justify-between gap-3 px-4 py-3 text-sm transition-opacity {draggedCatId ===
 				cat.id
 					? 'opacity-45'
 					: ''} {dropTargetCat?.id === cat.id
@@ -202,7 +228,22 @@
 					: ''}"
 			>
 				<div class="flex min-w-0 flex-1 items-center gap-2.5">
-					<GripVertical class="size-4 shrink-0 text-muted-foreground/60" aria-hidden="true" />
+					<button
+						type="button"
+						aria-label="{formatCategoryName(cat.name, t)} (↑/↓)"
+						onkeydown={(e) => {
+							if (e.key === 'ArrowUp') {
+								e.preventDefault();
+								void moveCategoryByOffset(cat.id, -1, e.currentTarget);
+							} else if (e.key === 'ArrowDown') {
+								e.preventDefault();
+								void moveCategoryByOffset(cat.id, 1, e.currentTarget);
+							}
+						}}
+						class="flex size-6 shrink-0 cursor-grab touch-none select-none items-center justify-center rounded-sm text-muted-foreground/60 transition-colors hover:bg-muted hover:text-foreground focus-visible:bg-muted focus-visible:text-foreground active:cursor-grabbing"
+					>
+						<GripVertical class="size-4" aria-hidden="true" />
+					</button>
 					<div class="min-w-0 flex-1">
 						<div class="flex items-center gap-2">
 							<a href="/subscriptions?category={cat.id}" class="truncate font-medium hover:underline">
@@ -228,7 +269,7 @@
 							onclick={() => syncCategory(cat.id)}
 							title={t.common.sync}
 						>
-							<RefreshCw class="size-3.5 {syncingId === cat.id ? 'animate-spin' : ''}" />
+							<RefreshCw class="size-3.5 {syncingId === cat.id ? 'motion-safe:animate-spin' : ''}" />
 						</Button>
 					{/if}
 
@@ -255,6 +296,7 @@
 				</div>
 			</div>
 		{/each}
+		</div>
 	</SettingSection>
 </div>
 

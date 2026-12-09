@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
 	import { invalidateAll } from '$app/navigation';
+	import { onMount } from 'svelte';
 	import { KeyRound, Pencil, Plus, Trash2 } from '@lucide/svelte';
 	import { browserSupportsWebAuthn, startRegistration } from '@simplewebauthn/browser';
 	import SettingRow from '#lib/components/settings/SettingRow.svelte';
@@ -27,9 +28,66 @@
 	let passkeyBusy = $state(false);
 	let passkeyError = $state('');
 	let passkeyNotice = $state('');
+	let passkeySupported = $state(true);
 
 	let renamingPasskey = $state<{ id: string; name: string } | null>(null);
 	let deletingPasskey = $state<{ id: string; name: string } | null>(null);
+
+	function isValidBase64Url(value: string): boolean {
+		return value.length > 0 && value.length % 4 !== 1 && /^[A-Za-z0-9_-]+$/.test(value);
+	}
+
+	async function syncAcceptedCredentials(
+		rpId: string,
+		userId: string,
+		credentialIds: string[]
+	): Promise<void> {
+		const pkc = window.PublicKeyCredential as unknown as {
+			signalAllAcceptedCredentials?: (opts: {
+				rpId: string;
+				userId: string;
+				allAcceptedCredentialIds: string[];
+			}) => Promise<void>;
+		};
+		if (!pkc?.signalAllAcceptedCredentials) return;
+		if (!rpId || !isValidBase64Url(userId) || !credentialIds.every(isValidBase64Url)) return;
+		try {
+			await pkc.signalAllAcceptedCredentials({
+				rpId,
+				userId,
+				allAcceptedCredentialIds: credentialIds
+			});
+		} catch (err) {
+			console.warn('SignalAllAcceptedCredentials sync warning:', err);
+		}
+	}
+
+	onMount(async () => {
+		if (!browserSupportsWebAuthn()) {
+			passkeySupported = false;
+			return;
+		}
+		const pkc = window.PublicKeyCredential as unknown as {
+			getClientCapabilities?: () => Promise<Record<string, boolean>>;
+		};
+		if (pkc?.getClientCapabilities) {
+			try {
+				const caps = await pkc.getClientCapabilities();
+				passkeySupported = Boolean(
+					caps.passkeyPlatformAuthenticator ?? caps.hybridTransport ?? true
+				);
+			} catch {
+				passkeySupported = true;
+			}
+		}
+		if (!isIpHostname(window.location.hostname)) {
+			void syncAcceptedCredentials(
+				data.passkeyRpId,
+				data.passkeyUserId,
+				data.passkeys.map((p) => p.id)
+			);
+		}
+	});
 
 	function isIpHostname(hostname: string): boolean {
 		return /^\d{1,3}(\.\d{1,3}){3}$/.test(hostname) || hostname.includes(':');
@@ -105,11 +163,16 @@
 
 	async function confirmDeletePasskey() {
 		if (!deletingPasskey) return;
-		const res = await fetch(`/api/v1/passkeys?id=${encodeURIComponent(deletingPasskey.id)}`, {
+		const deletedId = deletingPasskey.id;
+		const res = await fetch(`/api/v1/passkeys?id=${encodeURIComponent(deletedId)}`, {
 			method: 'DELETE'
 		});
 		if (res.ok) {
 			deletingPasskey = null;
+			const remainingIds = data.passkeys.filter((p) => p.id !== deletedId).map((p) => p.id);
+			if (!isIpHostname(window.location.hostname)) {
+				void syncAcceptedCredentials(data.passkeyRpId, data.passkeyUserId, remainingIds);
+			}
 			await invalidateAll();
 		}
 	}
@@ -151,19 +214,21 @@
 	<!-- Passkeys Section -->
 	<SettingSection title={t.settings.passkeysSection}>
 		{#snippet headerAction()}
-			<Button
-				variant="outline"
-				size="sm"
-				class="h-7 gap-1 text-xs"
-				onclick={() => {
-					passkeyError = '';
-					passkeyNotice = '';
-					addPasskeyOpen = true;
-				}}
-			>
-				<Plus class="size-3.5" />
-				<span>{t.settings.addPasskey}</span>
-			</Button>
+			{#if passkeySupported}
+				<Button
+					variant="outline"
+					size="sm"
+					class="h-7 gap-1 text-xs"
+					onclick={() => {
+						passkeyError = '';
+						passkeyNotice = '';
+						addPasskeyOpen = true;
+					}}
+				>
+					<Plus class="size-3.5" />
+					<span>{t.settings.addPasskey}</span>
+				</Button>
+			{/if}
 		{/snippet}
 
 		{#if data.passkeys.length === 0}
@@ -185,7 +250,7 @@
 								{/if}
 							</div>
 							<div class="text-xs text-muted-foreground">
-								{t.settings.passkeyLastUsed}: {formatDate(pk.lastUsedAt)}
+								{formatDate(pk.createdAt)} · {t.settings.passkeyLastUsed}: {formatDate(pk.lastUsedAt)}
 							</div>
 						</div>
 					</div>
