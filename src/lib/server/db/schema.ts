@@ -262,8 +262,7 @@ export const entries = pgTable(
 		index('entries_user_modified_idx').on(table.userId, table.userModifiedAt),
 		index('entries_search_vector_gin').using('gin', table.searchVector),
 		index('entries_article_tags_gin').using('gin', table.articleTags),
-		index('entries_title_trgm_gin').using('gin', sql`${table.title} gin_trgm_ops`),
-		index('entries_content_text_trgm_gin').using('gin', sql`${table.contentText} gin_trgm_ops`)
+		index('entries_title_trgm_gin').using('gin', sql`${table.title} gin_trgm_ops`)
 	]
 );
 

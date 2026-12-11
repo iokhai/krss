@@ -44,7 +44,31 @@ export type FetchFeedResult =
 	  };
 
 const MAX_REDIRECTS = 5;
-const DEFAULT_MAX_BYTES = 15 * 1024 * 1024; // 15 MiB
+const DEFAULT_MAX_BYTES = 8 * 1024 * 1024; // 8 MiB
+
+let sharedStrictAgent: Agent | null = null;
+let sharedInsecureAgent: Agent | null = null;
+
+function getDirectAgent(verifyTls: boolean): Agent {
+	if (verifyTls) {
+		sharedStrictAgent ??= new Agent({
+			connections: 6,
+			pipelining: 1,
+			keepAliveTimeout: 5_000,
+			keepAliveMaxTimeout: 10_000,
+			connect: { rejectUnauthorized: true }
+		});
+		return sharedStrictAgent;
+	}
+	sharedInsecureAgent ??= new Agent({
+		connections: 4,
+		pipelining: 1,
+		keepAliveTimeout: 5_000,
+		keepAliveMaxTimeout: 10_000,
+		connect: { rejectUnauthorized: false }
+	});
+	return sharedInsecureAgent;
+}
 
 function computeRateKey(url: URL, proxyUrl: string): string {
 	const hostPart = `${url.hostname.toLowerCase()}:${url.port || (url.protocol === 'https:' ? '443' : '80')}`;
@@ -103,14 +127,14 @@ async function readBodyLimited(
 	body: AsyncIterable<Uint8Array>,
 	maxBytes: number
 ): Promise<Buffer> {
-	const chunks: Buffer[] = [];
+	const chunks: Uint8Array[] = [];
 	let total = 0;
 	for await (const chunk of body) {
 		total += chunk.byteLength;
 		if (total > maxBytes) {
 			throw new Error(`Response body exceeded ${maxBytes} bytes`);
 		}
-		chunks.push(Buffer.from(chunk));
+		chunks.push(chunk);
 	}
 	return Buffer.concat(chunks, total);
 }
@@ -138,14 +162,13 @@ export async function fetchUrlSafely(options: FetchFeedOptions): Promise<FetchFe
 		await db.delete(hostRateLimits).where(eq(hostRateLimits.rateKey, rateKey));
 	}
 
-	const dispatcher = proxyUrl
+	const proxyDispatcher = proxyUrl
 		? new ProxyAgent({
 				uri: proxyUrl,
 				requestTls: { rejectUnauthorized: verifyTls }
 			})
-		: new Agent({
-				connect: { rejectUnauthorized: verifyTls }
-			});
+		: null;
+	const dispatcher = proxyDispatcher ?? getDirectAgent(verifyTls);
 
 	const headers: Record<string, string> = {
 		'user-agent': options.httpConfig?.userAgent?.trim() || options.systemHttp.userAgent,
@@ -261,7 +284,9 @@ export async function fetchUrlSafely(options: FetchFeedOptions): Promise<FetchFe
 
 		throw new Error(`Too many redirects fetching ${options.url}`);
 	} finally {
-		await dispatcher.close();
+		if (proxyDispatcher) {
+			await proxyDispatcher.close();
+		}
 	}
 }
 

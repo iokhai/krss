@@ -42,7 +42,7 @@ export const DEFAULT_SYSTEM_LIMITS: SystemLimits = {
 	retryAfterDefaultSeconds: 1_500,
 	retryAfterMaxSeconds: 172_800,
 	timeoutSeconds: 20,
-	parallelRefresh: 10,
+	parallelRefresh: 5,
 	maxFeeds: 131_072,
 	maxCategories: 16_384,
 	maxFaviconBytes: 1_048_576,

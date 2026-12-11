@@ -15,9 +15,12 @@ if (!connectionString) {
 	throw new Error('DATABASE_URL is not set');
 }
 
+const poolMax = Math.max(2, Number(process.env.PG_POOL_MAX ?? 5) || 5);
+
 export const sqlClient = postgres(connectionString, {
-	max: 10,
-	idle_timeout: 20,
+	max: poolMax,
+	idle_timeout: 15,
+	max_lifetime: 1800,
 	connect_timeout: 10
 });
 

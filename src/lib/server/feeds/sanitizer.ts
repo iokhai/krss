@@ -1,4 +1,3 @@
-import * as cheerio from 'cheerio';
 import sanitizeHtml from 'sanitize-html';
 
 const ALLOWED_IFRAME_HOSTNAMES = [
@@ -9,6 +8,41 @@ const ALLOWED_IFRAME_HOSTNAMES = [
 	'player.bilibili.com',
 	'open.spotify.com'
 ];
+
+const NAMED_ENTITIES: Record<string, string> = {
+	amp: '&',
+	lt: '<',
+	gt: '>',
+	quot: '"',
+	apos: "'",
+	nbsp: ' '
+};
+
+function decodeHtmlEntities(input: string): string {
+	return input.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (match, entity: string) => {
+		if (entity[0] === '#') {
+			const code =
+				entity[1] === 'x' || entity[1] === 'X'
+					? Number.parseInt(entity.slice(2), 16)
+					: Number.parseInt(entity.slice(1), 10);
+			if (Number.isFinite(code) && code > 0 && code <= 0x10ffff) {
+				try {
+					return String.fromCodePoint(code);
+				} catch {
+					return match;
+				}
+			}
+			return match;
+		}
+		return NAMED_ENTITIES[entity.toLowerCase()] ?? match;
+	});
+}
+
+function htmlToPlainText(html: string): string {
+	return decodeHtmlEntities(html.replace(/<[^>]*>/g, ' '))
+		.replace(/\s+/g, ' ')
+		.trim();
+}
 
 function resolveUrlSafe(raw: string | undefined, baseUrl: string): string | null {
 	if (!raw) return null;
@@ -30,6 +64,8 @@ export interface SanitizedArticleContent {
 }
 
 export function sanitizeArticleHtml(rawHtml: string, baseUrl: string): SanitizedArticleContent {
+	let firstImageUrl: string | null = null;
+
 	const cleaned = sanitizeHtml(rawHtml || '', {
 		allowedTags: [
 			...sanitizeHtml.defaults.allowedTags,
@@ -88,6 +124,14 @@ export function sanitizeArticleHtml(rawHtml: string, baseUrl: string): Sanitized
 			},
 			img: (tagName, attribs) => {
 				const resolved = resolveUrlSafe(attribs.src, baseUrl);
+				if (!firstImageUrl && resolved && /^https?:\/\//i.test(resolved)) {
+					const width = Number(attribs.width ?? 0);
+					const height = Number(attribs.height ?? 0);
+					// Skip 1x1 tracking pixels
+					if (!((width > 0 && width <= 2) || (height > 0 && height <= 2))) {
+						firstImageUrl = resolved;
+					}
+				}
 				return {
 					tagName,
 					attribs: {
@@ -111,25 +155,12 @@ export function sanitizeArticleHtml(rawHtml: string, baseUrl: string): Sanitized
 		}
 	});
 
-	const $ = cheerio.load(cleaned);
-	let firstImageUrl: string | null = null;
-	$('img').each((_, el) => {
-		if (firstImageUrl) return;
-		const src = $(el).attr('src');
-		const width = Number($(el).attr('width') ?? 0);
-		const height = Number($(el).attr('height') ?? 0);
-		// Skip 1x1 tracking pixels
-		if ((width > 0 && width <= 2) || (height > 0 && height <= 2)) return;
-		if (src && /^https?:\/\//i.test(src)) {
-			firstImageUrl = src;
-		}
-	});
-
-	const text = $.text().replace(/\s+/g, ' ').trim();
+	const html = cleaned.trim();
+	const text = htmlToPlainText(html);
 	const summary = text.length > 240 ? `${text.slice(0, 237).trimEnd()}…` : text;
 
 	return {
-		html: cleaned.trim(),
+		html,
 		text,
 		summary,
 		firstImageUrl

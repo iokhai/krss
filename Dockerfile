@@ -14,6 +14,7 @@ WORKDIR /app
 ENV NODE_ENV=production
 ENV HOST=0.0.0.0
 ENV PORT=3000
+ENV NODE_OPTIONS="--max-old-space-size=160"
 
 RUN corepack enable
 
