@@ -3,8 +3,9 @@ import { asc, eq } from 'drizzle-orm';
 import { db } from '#lib/server/db';
 import { filterRules, savedQueries } from '#lib/server/db/schema';
 
-export const load: PageServerLoad = async ({ locals, url }) => {
-	const userId = locals.user!.id;
+export const load: PageServerLoad = async ({ locals, url, parent }) => {
+	const { user } = await parent();
+	const userId = user.id;
 	const origin = locals.systemSettings.baseUrl.replace(/\/+$/, '') || url.origin;
 
 	const [rules, queries] = await Promise.all([

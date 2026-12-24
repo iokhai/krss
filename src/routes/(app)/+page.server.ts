@@ -1,8 +1,8 @@
 import type { PageServerLoad } from './$types';
 import { getSidebarData, listEntries } from '#lib/server/entries/service';
 
-export const load: PageServerLoad = async ({ locals }) => {
-	const user = locals.user!;
+export const load: PageServerLoad = async ({ locals, parent }) => {
+	const { user } = await parent();
 	const [sidebar, initialEntries] = await Promise.all([
 		getSidebarData(user.id, locals.locale),
 		listEntries(user.id, {

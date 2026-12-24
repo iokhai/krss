@@ -44,7 +44,7 @@ export type FetchFeedResult =
 	  };
 
 const MAX_REDIRECTS = 5;
-const DEFAULT_MAX_BYTES = 8 * 1024 * 1024; // 8 MiB
+const DEFAULT_MAX_BYTES = 16 * 1024 * 1024; // 16 MiB
 
 let sharedStrictAgent: Agent | null = null;
 let sharedInsecureAgent: Agent | null = null;

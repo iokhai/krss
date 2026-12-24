@@ -1,4 +1,4 @@
-import { fail } from '@sveltejs/kit';
+import { fail, redirect } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
 import { getMessages } from '#lib/i18n';
 import { clearUserApiPassword, setUserApiPassword } from '#lib/server/auth/users';
@@ -14,7 +14,8 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 
 export const actions: Actions = {
 	setApiPassword: async ({ request, locals }) => {
-		const user = locals.user!;
+		if (!locals.user) redirect(303, '/login');
+		const user = locals.user;
 		const t = getMessages(locals.locale);
 		const form = await request.formData();
 		const apiPassword = String(form.get('apiPassword') ?? '');
@@ -28,7 +29,8 @@ export const actions: Actions = {
 	},
 
 	clearApiPassword: async ({ locals }) => {
-		const user = locals.user!;
+		if (!locals.user) redirect(303, '/login');
+		const user = locals.user;
 		await clearUserApiPassword(user.id);
 		return { section: 'api', cleared: true };
 	}

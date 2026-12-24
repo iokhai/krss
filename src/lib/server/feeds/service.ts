@@ -423,11 +423,6 @@ export async function refreshFeed(
 						})
 						.where(eq(entries.id, existing.id));
 					updatedCount++;
-				} else {
-					await db
-						.update(entries)
-						.set({ lastSeenAt: now })
-						.where(eq(entries.id, existing.id));
 				}
 				continue;
 			}
@@ -617,8 +612,19 @@ export async function refreshFeed(
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);
 		const consecutive = feed.consecutiveErrors + 1;
-		// Exponential backoff capped at 24h on repeated errors
-		const backoffSeconds = Math.min(effectiveTtl * Math.min(consecutive, 6), 86_400);
+		const isPermanentError =
+			/^HTTP (401|403|404|410)\b|ENOTFOUND|Unrecognized feed format|certificate has expired/i.test(
+				message
+			);
+		const maxBackoffSeconds = isPermanentError
+			? 7 * 86_400
+			: consecutive >= 14
+				? 3 * 86_400
+				: 86_400;
+		const backoffSeconds = Math.min(
+			effectiveTtl * Math.pow(2, Math.min(consecutive - 1, 8)),
+			maxBackoffSeconds
+		);
 
 		await db
 			.update(feeds)
@@ -630,7 +636,17 @@ export async function refreshFeed(
 			})
 			.where(eq(feeds.id, feed.id));
 
-		logger.warn({ feedId: feed.id, url: feed.url, err: message }, 'Feed refresh failed');
+		if (consecutive <= 3 || consecutive % 5 === 0) {
+			logger.warn(
+				{ feedId: feed.id, url: feed.url, consecutiveErrors: consecutive, backoffSeconds, err: message },
+				'Feed refresh failed'
+			);
+		} else {
+			logger.debug(
+				{ feedId: feed.id, url: feed.url, consecutiveErrors: consecutive, backoffSeconds, err: message },
+				'Feed refresh failed'
+			);
+		}
 
 		return {
 			feedId: feed.id,

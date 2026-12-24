@@ -1,4 +1,4 @@
-import { fail } from '@sveltejs/kit';
+import { fail, redirect } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
 import { getMessages } from '#lib/i18n';
 import {
@@ -10,19 +10,21 @@ import { verifyPassword } from '#lib/server/auth/password';
 import { findUserById, updateUserPassword, updateUserProfile } from '#lib/server/auth/users';
 import { passwordSchema } from '#lib/shared/config';
 
-export const load: PageServerLoad = async ({ locals, url }) => {
-	const passkeys = await listUserPasskeys(locals.user!.id);
+export const load: PageServerLoad = async ({ locals, url, parent }) => {
+	const { user } = await parent();
+	const passkeys = await listUserPasskeys(user.id);
 	const { rpID } = getWebAuthnConfig(url, locals.systemSettings.title);
 	return {
 		passkeys,
 		passkeyRpId: rpID,
-		passkeyUserId: encodePasskeyUserId(locals.user!.id)
+		passkeyUserId: encodePasskeyUserId(user.id)
 	};
 };
 
 export const actions: Actions = {
 	email: async ({ request, locals }) => {
-		const user = locals.user!;
+		if (!locals.user) redirect(303, '/login');
+		const user = locals.user;
 		const form = await request.formData();
 		const email = String(form.get('email') ?? '').trim();
 		await updateUserProfile(user.id, { email: email || null });
@@ -30,7 +32,8 @@ export const actions: Actions = {
 	},
 
 	password: async ({ request, locals }) => {
-		const user = locals.user!;
+		if (!locals.user) redirect(303, '/login');
+		const user = locals.user;
 		const t = getMessages(locals.locale);
 		const form = await request.formData();
 		const currentPassword = String(form.get('currentPassword') ?? '');

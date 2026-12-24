@@ -4,8 +4,9 @@ import { db } from '#lib/server/db';
 import { categories, entries, feeds } from '#lib/server/db/schema';
 import { sortByLocaleName, sortCategoriesByPositionAndLocale } from '#lib/shared/sort';
 
-export const load: LayoutServerLoad = async ({ locals }) => {
-	const userId = locals.user!.id;
+export const load: LayoutServerLoad = async ({ locals, parent }) => {
+	const { user } = await parent();
+	const userId = user.id;
 
 	const [catRows, feedRows, countRows] = await Promise.all([
 		db
