@@ -242,7 +242,10 @@ export async function fetchUrlSafely(options: FetchFeedOptions): Promise<FetchFe
 				};
 			}
 
-			if (statusCode === 429 || statusCode === 503) {
+			// Only apply host-wide rate-limit cooldown on 429 or 503 with explicit Retry-After.
+			// Multi-feed aggregators like RSSHub return bare 503 on single-route upstream errors,
+			// which must only back off that individual feed rather than blocking the entire host.
+			if (statusCode === 429 || (statusCode === 503 && Boolean(headerStr('retry-after')))) {
 				await res.body.dump();
 				const retryUntil = parseRetryAfter(
 					headerStr('retry-after'),
