@@ -2,7 +2,6 @@ import { Cron } from 'croner';
 import pLimit from 'p-limit';
 import { cleanupExpiredPasskeyChallenges } from '#lib/server/auth/passkeys';
 import { cleanupExpiredSessions } from '#lib/server/auth/session';
-import { cleanupExpiredRateLimits } from '#lib/server/feeds/fetcher';
 import { claimDueFeeds, refreshFeed } from '#lib/server/feeds/service';
 import { publishUserEvent } from '#lib/server/events/bus';
 import { logger } from '#lib/server/logger';
@@ -57,7 +56,6 @@ async function runMaintenance(): Promise<void> {
 	await Promise.all([
 		cleanupExpiredSessions(),
 		cleanupExpiredPasskeyChallenges(),
-		cleanupExpiredRateLimits(),
 		cleanupExpiredPluginKv()
 	]);
 }

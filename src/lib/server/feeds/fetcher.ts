@@ -1,8 +1,4 @@
-import { createHash } from 'node:crypto';
-import { eq, lt } from 'drizzle-orm';
 import { Agent, ProxyAgent, request } from 'undici';
-import { db } from '#lib/server/db';
-import { hostRateLimits } from '#lib/server/db/schema';
 import type { SystemHttpOptions, SystemLimits } from '#lib/shared/config';
 import type { FeedHttpConfig } from '#lib/shared/types';
 import { assertSafeUrl } from './ssrf';
@@ -68,12 +64,6 @@ function getDirectAgent(verifyTls: boolean): Agent {
 		connect: { rejectUnauthorized: false }
 	});
 	return sharedInsecureAgent;
-}
-
-function computeRateKey(url: URL, proxyUrl: string): string {
-	const hostPart = `${url.hostname.toLowerCase()}:${url.port || (url.protocol === 'https:' ? '443' : '80')}`;
-	const proxyPart = proxyUrl ? createHash('sha256').update(proxyUrl).digest('hex').slice(0, 12) : 'direct';
-	return `${hostPart}|${proxyPart}`;
 }
 
 function parseRetryAfter(
@@ -146,21 +136,6 @@ export async function fetchUrlSafely(options: FetchFeedOptions): Promise<FetchFe
 	const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
 
 	let currentUrl = await assertSafeUrl(options.url, options.internalHostAllowlist);
-
-	// Check host rate limit
-	const rateKey = computeRateKey(currentUrl, proxyUrl);
-	const [existingLimit] = await db
-		.select()
-		.from(hostRateLimits)
-		.where(eq(hostRateLimits.rateKey, rateKey))
-		.limit(1);
-
-	if (existingLimit) {
-		if (existingLimit.retryUntil.getTime() > Date.now()) {
-			return { status: 'rate_limited', retryUntil: existingLimit.retryUntil };
-		}
-		await db.delete(hostRateLimits).where(eq(hostRateLimits.rateKey, rateKey));
-	}
 
 	const proxyDispatcher = proxyUrl
 		? new ProxyAgent({
@@ -242,9 +217,7 @@ export async function fetchUrlSafely(options: FetchFeedOptions): Promise<FetchFe
 				};
 			}
 
-			// Only apply host-wide rate-limit cooldown on 429 or 503 with explicit Retry-After.
-			// Multi-feed aggregators like RSSHub return bare 503 on single-route upstream errors,
-			// which must only back off that individual feed rather than blocking the entire host.
+			// Per-feed cooldown only: 429 or 503 with explicit Retry-After pushes back only this feed's next_fetch_at.
 			if (statusCode === 429 || (statusCode === 503 && Boolean(headerStr('retry-after')))) {
 				await res.body.dump();
 				const retryUntil = parseRetryAfter(
@@ -252,13 +225,6 @@ export async function fetchUrlSafely(options: FetchFeedOptions): Promise<FetchFe
 					options.limits.retryAfterDefaultSeconds,
 					options.limits.retryAfterMaxSeconds
 				);
-				await db
-					.insert(hostRateLimits)
-					.values({ rateKey, retryUntil })
-					.onConflictDoUpdate({
-						target: hostRateLimits.rateKey,
-						set: { retryUntil }
-					});
 				return { status: 'rate_limited', retryUntil };
 			}
 
@@ -291,8 +257,4 @@ export async function fetchUrlSafely(options: FetchFeedOptions): Promise<FetchFe
 			await proxyDispatcher.close();
 		}
 	}
-}
-
-export async function cleanupExpiredRateLimits(): Promise<void> {
-	await db.delete(hostRateLimits).where(lt(hostRateLimits.retryUntil, new Date()));
 }
